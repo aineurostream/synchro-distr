@@ -1,0 +1,91 @@
+name: neurostream-synchro
+
+x-gpu:
+  &gpu
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: "all"
+            capabilities: [gpu]
+  ipc: host
+  ulimits:
+    memlock:
+      soft: -1
+      hard: -1
+    stack:
+      soft: 67108864
+      hard: 67108864
+
+secrets:
+  lic_private:
+    # call tools/licensing.sh
+    file: keys/private_keys.json
+
+services:
+  viewer:
+    container_name: synchro-viewer
+    image: cr.selcloud.ru/synchro/viewer:latest
+    ports:
+      - "50030:80"
+
+  llm:
+    container_name: synchro-llm
+    image: ghcr.io/ggerganov/llama.cpp:server-cuda
+    environment:
+      # https://github.com/ggerganov/llama.cpp/blob/master/examples/server/README.md
+      - LLAMA_ARG_MODEL=models/7B/ggml-model-f16.gguf
+      - LLAMA_ARG_N_GPU_LAYERS=99
+      - LLAMA_ARG_N_PREDICT=1024
+      - LLAMA_ARG_CTX_SIZE=2048
+      - LLAMA_ARG_HOST=0.0.0.0
+      - LLAMA_ARG_PORT=8080
+    volumes:
+      - ./volumes/llm_models:/models
+    # ports:
+    #   - "50053:8080"
+    <<: *gpu
+
+  asr:
+    container_name: synchro-asr
+    image: cr.selcloud.ru/synchro/asr:latest
+    # cmd options see src.server.cli
+    # environment:
+    #   - GRPC_PORT=50051
+    #   - GRPC_THREADS=12
+    #   - GRPC_SECURE_PORT=true
+    #   - WHISPER_MODULE=faster_whisper
+    #   - WHISPER_MODEL_SIZE=large-v3-turbo
+    #   - LOG_LEVEL=debug
+    # ports:
+    #   - "50051:50051"
+    volumes:
+      - ./volumes/asr_models:/app/models
+    <<: *gpu
+
+
+  tts:
+    container_name: synchro-tts
+    image: cr.selcloud.ru/synchro/tts:latest
+    # ports:
+    #   - "50052:50051"
+    volumes:
+      - ./volumes/tts_models:/app/models
+      - ./volumes/tts_speakers:/app/saved_speakers
+    <<: *gpu
+
+  backend:
+    container_name: synchro-core
+    image: cr.selcloud.ru/synchro/core:latest
+    environment:
+      - STT_SERVER_URL=asr:50051
+      - TTS_SERVER_URL=tts:50051
+      - TRANSLATOR_SERVER_URL=http://llm:8080
+      - DEBUG=true
+      - RATE=16000
+      - LIC=
+    ports:
+      - "50080:8080"
+    volumes:
+      - ./licenses:/app/licenses
