@@ -18,29 +18,24 @@ x-gpu:
       soft: 67108864
       hard: 67108864
 
-secrets:
-  lic_private:
-    # call tools/licensing.sh
-    file: keys/private_keys.json
-
 services:
   viewer:
     container_name: synchro-viewer
     image: cr.selcloud.ru/synchro/viewer:latest
     ports:
-      - "50030:80"
+      - "${PORT_VIEWER:-50030}:80"
 
   llm:
     container_name: synchro-llm
     image: ghcr.io/ggerganov/llama.cpp:server-cuda
     environment:
-      # https://github.com/ggerganov/llama.cpp/blob/master/examples/server/README.md
-      - LLAMA_ARG_MODEL=models/7B/ggml-model-f16.gguf
-      - LLAMA_ARG_N_GPU_LAYERS=99
-      - LLAMA_ARG_N_PREDICT=1024
-      - LLAMA_ARG_CTX_SIZE=2048
-      - LLAMA_ARG_HOST=0.0.0.0
-      - LLAMA_ARG_PORT=8080
+      - LLAMA_ARG_MODEL=/models/${LLAMA_MODEL:-google_gemma-3-27b-it-Q5_K_M.gguf}
+      - LLAMA_ARG_CTX_SIZE=${LLAMA_CTX_SIZE:-8192}
+      - LLAMA_ARG_THREADS=${LLAMA_THREADS:-32}
+      - LLAMA_ARG_N_PARALLEL=${LLAMA_N_PARALLEL:-4}
+      - LLAMA_ARG_HOST=${LLAMA_HOST:-0.0.0.0}
+      - LLAMA_ARG_PORT=${LLAMA_PORT:-8080}
+      - LLAMA_ARG_FLASH_ATTN=${LLAMA_FLASH_ATTN:-1}
     volumes:
       - ./volumes/llm_models:/models
     # ports:
@@ -64,7 +59,6 @@ services:
       - ./volumes/asr_models:/app/models
     <<: *gpu
 
-
   tts:
     container_name: synchro-tts
     image: cr.selcloud.ru/synchro/tts:latest
@@ -84,8 +78,7 @@ services:
       - TRANSLATOR_SERVER_URL=http://llm:8080
       - DEBUG=true
       - RATE=16000
-      - LIC=
     ports:
-      - "50080:8080"
+      - "${PORT_API:-50080}:8080"
     volumes:
       - ./licenses:/app/licenses

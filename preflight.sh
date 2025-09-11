@@ -1,173 +1,137 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ENV_FILE="${ROOT}/.env"
-[ -f "$ENV_FILE" ] && source "$ENV_FILE" || true
-
-MODELS_DIR="${ROOT}/models"
-LLAMA_DIR="${MODELS_DIR}/llama"
-WHISPER_DIR="${MODELS_DIR}/whisper"
-TTS_DIR="${MODELS_DIR}/tts"
-mkdir -p "$LLAMA_DIR" "$WHISPER_DIR" "$TTS_DIR"
-
 PROBLEMS=()
-DOWN_OK=0
-DOWN_SKIP=0
-DOWN_FAIL=0
+FIXES=()
 
-say()   { echo -e "$*"; }
-ok()    { say "✅ $*"; }
-warn()  { say "⚠️ $*"; }
-err()   { say "⛔ $*"; PROBLEMS+=("$*"); }
+say(){ echo -e "$*"; }
+ok(){ say "✅ $*"; }
+warn(){ say "⚠️ $*"; }
+err(){ say "⛔ $*"; PROBLEMS+=("$*"); }
 
-need() {
-  if ! command -v "$1" >/dev/null 2>&1; then err "Не найдено: $1"; return 1; fi
-  ok "Найдено: $1 ($(command -v "$1"))"
+require_version(){
+  local name="$1"; shift
+  local cmd="$*"
+  if ! out=$(bash -lc "$cmd" 2>/dev/null); then err "$name не найден или версия недоступна ($cmd)"; return 1; fi
+  ok "$name: $(echo "$out" | head -n1)"
 }
 
-download() { # url dest
-  local url="$1" dest="$2"
-  if [[ -f "$dest" ]]; then
-    warn "Уже скачано, пропускаю: $(basename "$dest")"
-    DOWN_SKIP=$((DOWN_SKIP+1))
-    return 0
-  fi
-  say "⬇️  Скачиваю: $url"
-  if curl -fL --retry 3 -C - -o "$dest" "$url"; then
-    ok "Готово: $(basename "$dest")"
-    DOWN_OK=$((DOWN_OK+1))
-  else
-    err "Ошибка скачивания: $url"
-    DOWN_FAIL=$((DOWN_FAIL+1))
-  fi
+check_docker_toolkit(){
+  say
+  say "🧪 Проверка основных компонентов"
+  require_version "Docker" "docker --version" || true
+  if docker info >/dev/null 2>&1; then ok "Docker daemon запущен"; else err "Docker daemon не запущен"; FIXES+=("Запустите Docker: sudo service docker start"); fi
+  if docker compose version --short >/dev/null 2>&1; then ok "Docker Compose: $(docker compose version --short)"; else err "Docker Compose plugin не найден"; FIXES+=("Установите Docker Compose plugin: https://docs.docker.com/compose/install/"); fi
+  if docker run --rm --gpus all --entrypoint sh alpine:3.20 -c 'echo gpu-ok' >/dev/null 2>&1; then ok "NVIDIA Container Toolkit подключён (--gpus all работает)"; else err "NVIDIA Container Toolkit не настроен для Docker"; FIXES+=("Установите и подключите nvidia-container-toolkit: https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html"); fi
 }
 
-# --- Я.Диск: получение прямой ссылки href по публичной ссылке ---
-urlencode() {
-  python3 - <<'PY' "$1" 2>/dev/null || echo "$1"
-import sys, urllib.parse
-print(urllib.parse.quote(sys.argv[1], safe=''))
-PY
-}
-
-resolve_yadisk_href() { # $1=public_link -> stdout href
-  local pub="$1"
-  local api="https://cloud-api.yandex.net/v1/disk/public/resources/download?public_key=$(urlencode "$pub")"
-  # предпочитаем python на хосте; иначе однократный контейнер
-  if command -v python3 >/dev/null 2>&1; then
-    curl -fsSL "$api" | python3 - <<'PY'
-import sys, json
-data=json.load(sys.stdin)
-print(data["href"])
-PY
-  else
-    docker run --rm -i python:3.11-slim python - <<'PY' 2>/dev/null || exit 1
-import sys, json
-data=json.load(sys.stdin)
-print(data["href"])
-PY
-  fi
-}
-
-say "📦 Подготовка каталогов для моделей"
-ok "LLM: $LLAMA_DIR"
-ok "ASR: $WHISPER_DIR"
-ok "TTS: $TTS_DIR"
-say ""
-
-need curl || true
-need docker || true
-
-# ====== Секция: LLaMA (GGUF) ======
-say "🧠 GGUF модели"
-
-# Я.Диск ссылки
-if [[ -n "${LLAMA_YADISK_LINKS:-}" ]]; then
-  for pub in ${LLAMA_YADISK_LINKS}; do
-    href="$(resolve_yadisk_href "$pub" || true)"
-    if [[ -z "${href:-}" ]]; then
-      err "Не удалось получить href по ссылке Я.Диск: $pub"
-      continue
-    fi
-    fname="${href##*/}"
-    fname="${fname%%\?*}"
-    download "$href" "${LLAMA_DIR}/${fname}"
-  done
-else
-  warn "Ссылки Я.Диск не заданы (LLAMA_YADISK_LINKS пусто)"
-fi
-
-# Hugging Face CLI в контейнере
-if [[ -n "${LLAMA_HF_ENTRIES:-}" ]]; then
-  for entry in ${LLAMA_HF_ENTRIES}; do
-    IFS='|' read -r repo file rev <<< "$entry"
-    if [[ -z "${repo:-}" || -z "${file:-}" ]]; then
-      err "Запись HF некорректна: '$entry' (ожидаю repo|path|rev)"
-      continue
-    fi
-    say "⬇️  HF: ${repo} :: ${file} ${rev:+(rev=$rev)}"
-    if docker run --rm -e HF_TOKEN -v "${LLAMA_DIR}:/out" python:3.11-slim bash -lc \
-      "pip -q install 'huggingface_hub[cli]>=0.22,<0.26' && huggingface-cli download ${repo} ${file} ${rev:+--revision $rev} --local-dir /tmp/hf && cp -f /tmp/hf/${file} /out/"; then
-      ok "HF скачано: ${file}"
-      DOWN_OK=$((DOWN_OK+1))
+check_gpus_vram(){
+  say
+  say "🎛️ Проверка видеокарт и суммарной VRAM"
+  if ! command -v nvidia-smi >/dev/null 2>&1; then err "nvidia-smi не найден (нужен драйвер NVIDIA)"; FIXES+=("Установите драйвер NVIDIA и перезагрузите систему"); return 0; fi
+  if ! header=$(nvidia-smi 2>/dev/null); then err "nvidia-smi не запускается"; FIXES+=("Переустановите драйвер NVIDIA"); return 0; fi
+  local drv="$(echo "$header" | grep -oE 'Driver Version: [0-9.]+' | awk '{print $3}' || true)"
+  local cuda="$(echo "$header" | grep -oE 'CUDA Version: [0-9.]+' | awk '{print $3}' || true)"
+  ok "Драйвер NVIDIA: ${drv:-неизв} | CUDA: ${cuda:-неизв}"
+  local list
+  if ! list=$(nvidia-smi --query-gpu=index,name,uuid,memory.total --format=csv,noheader,nounits 2>/dev/null); then err "Не удалось получить список GPU"; FIXES+=("Проверьте доступ к /dev/nvidia* и права"); return 0; fi
+  local avail_total=0 avail_max=0 cnt=0
+  while IFS=',' read -r idx name uuid vram; do
+    [[ -z "${idx:-}" ]] && continue
+    cnt=$((cnt+1))
+    local mib=$(echo "$vram" | tr -dc '0-9')
+    local gib=$((mib/1024))
+    [ "$gib" -eq 0 ] && gib=1
+    say "• GPU$idx: $(echo "$name" | xargs) | UUID=$(echo "$uuid" | xargs) | VRAM=${gib}GiB"
+    avail_total=$((avail_total+gib))
+    if (( gib>avail_max )); then avail_max=$gib; fi
+  done <<< "$list"
+  if (( cnt==0 )); then err "GPU не обнаружены"; FIXES+=("Проверьте подключение GPU и драйвер"); return 0; fi
+  local reqs="${REQUIRED_VRAM:-}"
+  if [[ -z "$reqs" ]]; then warn "REQUIRED_VRAM не задан; пример: REQUIRED_VRAM=\"20 4 4\""; return 0; fi
+  local req_total=0 req_max=0
+  for r in $reqs; do
+    if [[ "$r" =~ ^[0-9]+$ ]]; then
+      req_total=$((req_total+r))
+      if (( r>req_max )); then req_max=$r; fi
     else
-      err "HF ошибка: ${repo} :: ${file}"
-      DOWN_FAIL=$((DOWN_FAIL+1))
+      warn "REQUIRED_VRAM содержит нецелое значение: $r (пропускаю)"
     fi
   done
-else
-  warn "HF записи не заданы (LLAMA_HF_ENTRIES пусто)"
-fi
+  say "🧮 Требуется суммарно: ${req_total}GiB (REQUIRED_VRAM=\"$reqs\")"
+  say "📦 Доступно суммарно: ${avail_total}GiB; самая большая карта: ${avail_max}GiB"
+  if (( avail_total>=req_total )); then ok "Суммарной VRAM достаточно"; else err "Недостаточно суммарной VRAM: нужно ${req_total}GiB, есть ${avail_total}GiB"; FIXES+=("Добавьте/замените GPU или уменьшите набор моделей"); fi
+  if (( req_max>avail_max )); then warn "Крупнейшая модель требует ${req_max}GiB, а максимум на одной карте ${avail_max}GiB; понадобится мульти-GPU/шардинг/квантование"; FIXES+=("Настройте распределение модели по нескольким GPU или используйте меньшую/квантованную модель"); fi
+}
 
-# Подсказка по имени файла для compose
-if [[ -n "${LLAMA_MODEL_FILE:-}" && ! -f "${LLAMA_DIR}/${LLAMA_MODEL_FILE}" ]]; then
-  warn "Файл, указанный в LLAMA_MODEL_FILE, пока не найден: ${LLAMA_MODEL_FILE}"
-  say  "📝 Убедитесь, что в ${LLAMA_DIR}/ есть этот GGUF или поправьте переменную LLAMA_MODEL_FILE в .env"
-fi
+check_tools(){
+  say
+  say "🧰 Проверка инструментов"
+  require_version "curl" "curl --version" || FIXES+=("Установите curl через пакетный менеджер")
+  if which uv >/dev/null 2>&1; then require_version "uv" "uv --version" || true; else err "uv не найден"; FIXES+=("Установите uv: curl -Ls https://astral.sh/uv/install.sh | sh; затем добавьте в PATH"); fi
+}
 
-say ""
+check_ports(){
+say
+say "🔌 Проверка портов"
+if [[ $# -eq 0 ]]; then warn "Порты не переданы в check_ports"; return 0; fi
+for p in "$@"; do
+  [[ -z "${p:-}" ]] && { warn "Пустой порт, пропускаю"; continue; }
+  local busy=""
+  if command -v ss >/dev/null 2>&1; then busy="$(ss -H -lntp 2>/dev/null | awk -v P=":$p" '$4 ~ P"( |$)" {print}')" || true
+  elif command -v lsof >/dev/null 2>&1; then busy="$(lsof -nP -iTCP:$p -sTCP:LISTEN 2>/dev/null | sed '1d')" || true
+  else busy="$(netstat -ltnp 2>/dev/null | awk -v P=":$p" '$4 ~ P {print}')" || true
+  fi
+  if [[ -n "${busy:-}" ]]; then
+    err "Порт $p занят"; FIXES+=("Освободите порт $p или измените его в .env")
+  else
+    ok "Порт $p свободен"
+  fi
+done
+}
 
-# ====== Секция: Whisper ======
-say "🎙️ Whisper (ASR)"
-if [[ -n "${WHISPER_REPO:-}" && -n "${WHISPER_FILES:-}" ]]; then
-  for f in ${WHISPER_FILES}; do
-    url="https://huggingface.co/${WHISPER_REPO}/resolve/main/${f}"
-    download "$url" "${WHISPER_DIR}/${f}"
+hf_download_file(){
+  say
+  say "📦 Подготовка модели для перевода"
+  local repo="${LLAMA_REPOSITORY:-}"
+  local file="${LLAMA_MODEL:-}"
+  local rev="${LLAMA_REVISION:-}"
+  local out="./volumes/llm_models"
+  mkdir -p "$out"
+  if [[ -z "$repo" || -z "$file" ]]; then say "⛔ LLAMA_REPOSITORY/LLAMA_MODEL не заданы"; return 1; fi
+  if [[ -f "$out/$file" ]]; then say "✅ Модель уже загружена: $out/$file"; return 0; fi
+  if [[ -n "${HF_TOKEN:-}" && -z "${HUGGINGFACE_HUB_TOKEN:-}" ]]; then export HUGGINGFACE_HUB_TOKEN="$HF_TOKEN"; fi
+  say "⬇️ Скачиваю из HF: $repo :: $file → $out"
+  if command -v uvx >/dev/null 2>&1; then
+    if uvx --with huggingface_hub[cli] hf download "$repo" --include "$file" ${rev:+--revision "$rev"} --local-dir "$out"; then
+      say "✅ Модель загружена: $out/$file"
+    else
+      err "⛔ Ошибка при загрузке модели"
+    fi
+  fi
+}
+
+show_summary(){
+  say
+  say "📋 Сводка"
+  if (( ${#PROBLEMS[@]}==0 )); then say "🟢 Всё готово к запуску"; exit 0; fi
+  local i=1
+  for m in "${PROBLEMS[@]}"; do say "$i) $m"; i=$((i+1)); done
+  say "🛠️ Как исправить"
+  # убираем дубликаты фиксов
+  local seen=""
+  for f in "${FIXES[@]}"; do
+    if [[ "$seen" != *"|$f|"* ]]; then say "- $f"; seen="$seen|$f|"; fi
   done
-else
-  warn "WHISPER_REPO/WHISPER_FILES не заданы — пропускаю"
-fi
-say ""
-
-# ====== Секция: Piper TTS ======
-say "🗣️ Piper TTS"
-if [[ -n "${TTS_URLS:-}" ]]; then
-  for u in ${TTS_URLS}; do
-    fname="${u##*/}"
-    download "$u" "${TTS_DIR}/${fname}"
-  done
-else
-  warn "TTS_URLS не заданы — пропускаю"
-fi
-say ""
-
-# ====== Итог ======
-TOTAL_SIZE="$(du -sh "${MODELS_DIR}" 2>/dev/null | cut -f1 || echo "?")"
-
-say "📊 Итоги загрузки:"
-say "   ✅ Успешно: $DOWN_OK"
-say "   ↩️ Пропущено (уже было): $DOWN_SKIP"
-say "   ❌ Ошибок: $DOWN_FAIL"
-say "   💾 Размер каталога моделей: ${TOTAL_SIZE}"
-
-if (( DOWN_FAIL == 0 )); then
-  say "🟢 Модели готовы! Можно запускать: make up"
-  exit 0
-else
-  say ""
-  say "🔴 Сводка проблем (${#PROBLEMS[@]}):"
-  i=1; for m in "${PROBLEMS[@]}"; do say "  ${i}) $m"; i=$((i+1)); done
-  say "💡 Проверьте токены/ссылки/доступ в интернет и перезапустите: ./scripts/setup-models.sh"
   exit 1
-fi
+}
+
+say "🚀 Подготовка окружения"
+[ -f ".env" ] && { say "📖 Загружаю .env"; set -a; . ./.env; set +a; } || warn ".env не найден (использую значения по умолчанию)"
+check_docker_toolkit
+check_gpus_vram
+check_tools
+check_ports "$PORT_VIEWER" "$PORT_API"
+hf_download_file
+
+show_summary

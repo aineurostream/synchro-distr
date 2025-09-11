@@ -1,7 +1,9 @@
 SHELL := /bin/bash
 preflight: ; ./preflight.sh
 setup-models: ; ./setup-models.sh
-up: ; docker compose --env-file .env up -d
+pull: ; docker compose pull
+up: ; make pull && docker compose up -d
 down: ; docker compose down
+uninstall: ; docker compose --rmi all --volumes --remove-orphans
 logs: ; docker compose logs -f --tail=200
-update: ; docker compose pull && docker compose up -d
+update: ; make pull && docker compose up -d
