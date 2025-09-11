@@ -44,7 +44,8 @@ services:
 
   asr:
     container_name: synchro-asr
-    image: cr.selcloud.ru/synchro/asr:latest
+    # image: cr.selcloud.ru/synchro/asr:latest
+    image: cr.selcloud.ru/neuralstream/synchro/asr
     # cmd options see src.server.cli
     # environment:
     #   - GRPC_PORT=50051
@@ -81,4 +82,4 @@ services:
     ports:
       - "${PORT_API:-50080}:8080"
     volumes:
-      - ./licenses:/app/licenses
+      - ./volumes/licenses:/app/licenses

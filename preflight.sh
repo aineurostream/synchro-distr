@@ -90,6 +90,14 @@ for p in "$@"; do
 done
 }
 
+prepare_dirs(){
+  say
+  say "📦 Подготовка директорий"
+
+  mkdir -p volumes/{llm_models,tts_models,tts_speakers,asr_models,licenses}
+  ok "Директории созданы"
+}
+
 hf_download_file(){
   say
   say "📦 Подготовка модели для перевода"
@@ -132,6 +140,7 @@ check_docker_toolkit
 check_gpus_vram
 check_tools
 check_ports "$PORT_VIEWER" "$PORT_API"
+prepare_dirs
 hf_download_file
 
 show_summary
