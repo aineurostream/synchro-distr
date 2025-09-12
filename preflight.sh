@@ -111,7 +111,7 @@ hf_download_file(){
   if [[ -n "${HF_TOKEN:-}" && -z "${HUGGINGFACE_HUB_TOKEN:-}" ]]; then export HUGGINGFACE_HUB_TOKEN="$HF_TOKEN"; fi
   say "⬇️ Скачиваю из HF: $repo :: $file → $out"
   if command -v uvx >/dev/null 2>&1; then
-    if uvx --with huggingface_hub[cli] hf download "$repo" --include "$file" ${rev:+--revision "$rev"} --local-dir "$out"; then
+    if uvx --from huggingface-hub hf download "$repo" --include "$file" ${rev:+--revision "$rev"} --local-dir "$out"; then
       say "✅ Модель загружена: $out/$file"
     else
       err "⛔ Ошибка при загрузке модели"
@@ -122,7 +122,7 @@ hf_download_file(){
 show_summary(){
   say
   say "📋 Сводка"
-  if (( ${#PROBLEMS[@]}==0 )); then say "🟢 Всё готово к запуску"; exit 0; fi
+  if (( ${#PROBLEMS[@]}==0 )); then say "🟢 Всё готово к запуску: make up"; exit 0; fi
   local i=1
   for m in "${PROBLEMS[@]}"; do say "$i) $m"; i=$((i+1)); done
   say "🛠️ Как исправить"
